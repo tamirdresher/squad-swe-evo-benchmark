@@ -1,0 +1,184 @@
+diff --git a/doc/whats_new/v0.20.rst b/doc/whats_new/v0.20.rst
+index 31d9249b..4186dbd2 100644
+--- a/doc/whats_new/v0.20.rst
++++ b/doc/whats_new/v0.20.rst
+@@ -2,6 +2,72 @@
+ 
+ .. currentmodule:: sklearn
+ 
++.. _changes_0_20_2:
++
++Version 0.20.2
++==============
++
++**December 20, 2018**
++
++This is a bug-fix release with some minor documentation improvements and
++enhancements to features released in 0.20.0.
++
++Changed models
++--------------
++
++The following estimators and functions, when fit with the same data and
++parameters, may produce different models from the previous version. This often
++occurs due to changes in the modelling logic (bug fixes or enhancements), or in
++random sampling procedures.
++
++- :mod:`sklearn.neighbors` when ``metric=='jaccard'`` (bug fix)
++- use of ``'seuclidean'`` or ``'mahalanobis'`` metrics in some cases (bug fix)
++
++Changelog
++---------
++
++:mod:`sklearn.compose`
++......................
++
++- |Fix| Fixed an issue in :func:`compose.make_column_transformer` which raises
++  unexpected error when columns is pandas Index or pandas Series.
++  :issue:`12704` by :user:`Hanmin Qin <qinhanmin2014>`.
++
++:mod:`sklearn.metrics`
++......................
++
++- |Fix| Fixed a bug in :func:`metrics.pairwise_distances` and
++  :func:`metrics.pairwise_distances_chunked` where parameters ``V`` of
++  ``"seuclidean"`` and ``VI`` of ``"mahalanobis"`` metrics were computed after
++  the data was split into chunks instead of being pre-computed on whole data.
++  :issue:`12701` by :user:`Jeremie du Boisberranger <jeremiedbb>`.
++
++:mod:`sklearn.neighbors`
++........................
++
++- |Fix| Fixed `sklearn.neighbors.DistanceMetric` jaccard distance
++  function to return 0 when two all-zero vectors are compared.
++  :issue:`12685` by :user:`Thomas Fan <thomasjpfan>`.
++
++:mod:`sklearn.utils`
++....................
++
++- |Fix| Calling :func:`utils.check_array` on `pandas.Series` with categorical
++  data, which raised an error in 0.20.0, now returns the expected output again.
++  :issue:`12699` by `Joris Van den Bossche`_.
++
++Code and Documentation Contributors
++-----------------------------------
++
++With thanks to:
++
++
++adanhawth, Adrin Jalali, Albert Thomas, Andreas Mueller, Dan Stine, Feda Curic,
++Hanmin Qin, Jan S, jeremiedbb, Joel Nothman, Joris Van den Bossche,
++josephsalmon, Katrin Leinweber, Loic Esteve, Muhammad Hassaan Rafique, Nicolas
++Hug, Olivier Grisel, Paul Paczuski, Reshama Shaikh, Sam Waterbury, Shivam
++Kotwalia, Thomas Fan
++
+ .. _changes_0_20_1:
+ 
+ Version 0.20.1
+diff --git a/sklearn/__init__.py b/sklearn/__init__.py
+index d69fba2e..876dd3c3 100644
+--- a/sklearn/__init__.py
++++ b/sklearn/__init__.py
+@@ -44,7 +44,7 @@ warnings.filterwarnings('always', category=DeprecationWarning,
+ # Dev branch marker is: 'X.Y.dev' or 'X.Y.devN' where N is an integer.
+ # 'X.Y.dev0' is the canonical version of 'X.Y.dev'
+ #
+-__version__ = '0.20.1'
++__version__ = '0.20.2'
+ 
+ 
+ try:
+diff --git a/sklearn/compose/_column_transformer.py b/sklearn/compose/_column_transformer.py
+index 088a7f44..1e020cb9 100644
+--- a/sklearn/compose/_column_transformer.py
++++ b/sklearn/compose/_column_transformer.py
+@@ -692,7 +692,7 @@ def _validate_transformers(transformers):
+         return True
+ 
+     for t in transformers:
+-        if t in ('drop', 'passthrough'):
++        if isinstance(t, six.string_types) and t in ('drop', 'passthrough'):
+             continue
+         if (not (hasattr(t, "fit") or hasattr(t, "fit_transform")) or not
+                 hasattr(t, "transform")):
+diff --git a/sklearn/metrics/pairwise.py b/sklearn/metrics/pairwise.py
+index 6258881c..19a5a25f 100644
+--- a/sklearn/metrics/pairwise.py
++++ b/sklearn/metrics/pairwise.py
+@@ -1136,6 +1136,24 @@ def _check_chunk_size(reduced, chunk_size):
+                           chunk_size))
+ 
+ 
++def _precompute_metric_params(X, Y, metric=None, **kwds):
++    """Precompute data-derived metric parameters if not provided
++    """
++    if metric == "seuclidean" and 'V' not in kwds:
++        if X is Y:
++            V = np.var(X, axis=0, ddof=1)
++        else:
++            V = np.var(np.vstack([X, Y]), axis=0, ddof=1)
++        return {'V': V}
++    if metric == "mahalanobis" and 'VI' not in kwds:
++        if X is Y:
++            VI = np.linalg.inv(np.cov(X.T)).T
++        else:
++            VI = np.linalg.inv(np.cov(np.vstack([X, Y]).T)).T
++        return {'VI': VI}
++    return {}
++
++
+ def pairwise_distances_chunked(X, Y=None, reduce_func=None,
+                                metric='euclidean', n_jobs=None,
+                                working_memory=None, **kwds):
+@@ -1271,6 +1289,10 @@ def pairwise_distances_chunked(X, Y=None, reduce_func=None,
+                                         working_memory=working_memory)
+         slices = gen_batches(n_samples_X, chunk_n_rows)
+ 
++    # precompute data-derived metric params
++    params = _precompute_metric_params(X, Y, metric=metric, **kwds)
++    kwds.update(**params)
++
+     for sl in slices:
+         if sl.start == 0 and sl.stop == n_samples_X:
+             X_chunk = X  # enable optimised paths for X is Y
+@@ -1398,6 +1420,10 @@ def pairwise_distances(X, Y=None, metric="euclidean", n_jobs=None, **kwds):
+         dtype = bool if metric in PAIRWISE_BOOLEAN_FUNCTIONS else None
+         X, Y = check_pairwise_arrays(X, Y, dtype=dtype)
+ 
++        # precompute data-derived metric params
++        params = _precompute_metric_params(X, Y, metric=metric, **kwds)
++        kwds.update(**params)
++
+         if effective_n_jobs(n_jobs) == 1 and X is Y:
+             return distance.squareform(distance.pdist(X, metric=metric,
+                                                       **kwds))
+diff --git a/sklearn/neighbors/dist_metrics.pyx b/sklearn/neighbors/dist_metrics.pyx
+index 440187d6..ca546c1b 100755
+--- a/sklearn/neighbors/dist_metrics.pyx
++++ b/sklearn/neighbors/dist_metrics.pyx
+@@ -788,6 +788,11 @@ cdef class JaccardDistance(DistanceMetric):
+             tf2 = x2[j] != 0
+             nnz += (tf1 or tf2)
+             n_eq += (tf1 and tf2)
++        # Based on https://github.com/scipy/scipy/pull/7373
++        # When comparing two all-zero vectors, scipy>=1.2.0 jaccard metric
++        # was changed to return 0, instead of nan.
++        if nnz == 0:
++            return 0
+         return (nnz - n_eq) * 1.0 / nnz
+ 
+ 
+diff --git a/sklearn/utils/validation.py b/sklearn/utils/validation.py
+index 305e9c4d..be35f474 100644
+--- a/sklearn/utils/validation.py
++++ b/sklearn/utils/validation.py
+@@ -477,7 +477,7 @@ def check_array(array, accept_sparse=False, accept_large_sparse=True,
+     # check if the object contains several dtypes (typically a pandas
+     # DataFrame), and store them. If not, store None.
+     dtypes_orig = None
+-    if hasattr(array, "dtypes") and len(array.dtypes):
++    if hasattr(array, "dtypes") and hasattr(array.dtypes, '__array__'):
+         dtypes_orig = np.array(array.dtypes)
+ 
+     if dtype_numeric:
+

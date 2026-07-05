@@ -1,0 +1,116 @@
+diff --git a/dask/dataframe/__init__.py b/dask/dataframe/__init__.py
+index 4af3b3f7..2cf68f4a 100644
+--- a/dask/dataframe/__init__.py
++++ b/dask/dataframe/__init__.py
+@@ -29,8 +29,9 @@ This will raise in a future version.
+ """
+         if use_dask_expr is None:
+             warnings.warn(msg, FutureWarning)
++            return False
+         else:
+-            raise ValueError(msg)
++            raise ImportError(msg)
+     return True
+ 
+ 
+diff --git a/dask/dataframe/groupby.py b/dask/dataframe/groupby.py
+index 3b24d2fd..dc056d4f 100644
+--- a/dask/dataframe/groupby.py
++++ b/dask/dataframe/groupby.py
+@@ -3216,6 +3216,8 @@ def _value_counts(x, **kwargs):
+ 
+ def _value_counts_aggregate(series_gb):
+     data = {k: v.groupby(level=-1).sum() for k, v in series_gb}
++    if not data:
++        data = [pd.Series(index=series_gb.obj.index[:0], dtype="float64")]
+     res = pd.concat(data, names=series_gb.obj.index.names)
+     typed_levels = {
+         i: res.index.levels[i].astype(series_gb.obj.index.levels[i].dtype)
+diff --git a/dask/dataframe/tests/test_groupby.py b/dask/dataframe/tests/test_groupby.py
+index 0394767c..8ab13577 100644
+--- a/dask/dataframe/tests/test_groupby.py
++++ b/dask/dataframe/tests/test_groupby.py
+@@ -3828,3 +3828,21 @@ def test_parameter_shuffle_renamed_to_shuffle_method_deprecation(method):
+     msg = "the 'shuffle' keyword is deprecated, use 'shuffle_method' instead."
+     with pytest.warns(FutureWarning, match=msg):
+         getattr(group_obj, method)(*args, shuffle="tasks")
++
++
++def test_groupby_value_counts_all_na_partitions(shuffle_method):
++    size = 100
++    na_size = 90
++    npartitions = 10
++
++    df = pd.DataFrame(
++        {
++            "A": np.random.randint(0, 2, size=size, dtype=bool),
++            "B": np.append(np.nan * np.zeros(na_size), np.random.randn(size - na_size)),
++        }
++    )
++    ddf = dd.from_pandas(df, npartitions=npartitions)
++    assert_eq(
++        ddf.groupby("A")["B"].value_counts(),
++        df.groupby("A")["B"].value_counts(),
++    )
+diff --git a/dask/utils.py b/dask/utils.py
+index d192fe02..1d894ea1 100644
+--- a/dask/utils.py
++++ b/dask/utils.py
+@@ -940,7 +940,7 @@ def _derived_from(
+         method_args = get_named_args(method)
+         original_args = get_named_args(original_method)
+         not_supported = [m for m in original_args if m not in method_args]
+-    except ValueError:
++    except (ValueError, TypeError):
+         not_supported = []
+     if len(ua_args) > 0:
+         not_supported.extend(ua_args)
+diff --git a/docs/source/ecosystem.rst b/docs/source/ecosystem.rst
+index 493615b6..205ebf88 100644
+--- a/docs/source/ecosystem.rst
++++ b/docs/source/ecosystem.rst
+@@ -25,6 +25,8 @@ Array
+   on top of ``numpy`` and ``scipy.sparse``.
+ - `pint <https://pint.readthedocs.io>`_: Allows arithmetic operations between them and conversions
+   from and to different units.
++- `HyperSpy <https://hyperspy.org>`_: Uses dask to allow for scalability on multi-dimensional datasets
++  where navigation and signal axes can be separated (e.g. hyperspectral images).
+ 
+ DataFrame
+ ~~~~~~~~~
+diff --git a/docs/source/how-to/connect-to-remote-data.rst b/docs/source/how-to/connect-to-remote-data.rst
+index 16183f8b..12e90371 100644
+--- a/docs/source/how-to/connect-to-remote-data.rst
++++ b/docs/source/how-to/connect-to-remote-data.rst
+@@ -34,6 +34,8 @@ codebase:
+ 
+ - **Microsoft Azure Storage**: ``adl://``, ``abfs://`` or ``az://`` - Microsoft Azure Storage using adlfs_.
+ 
++- **Hugging Face**: ``hf://`` - Hugging Face Hub of datasets for AI, using the huggingface_hub_ library.
++
+ - **HTTP(s)**: ``http://`` or ``https://`` for reading data directly from HTTP web servers.
+ 
+ `fsspec`_ also provides other file systems that may be of interest to Dask users, such as
+@@ -48,6 +50,7 @@ file system is assumed (same as ``file://``).
+ .. _adlfs: https://github.com/dask/adlfs
+ .. _gcsfs: https://gcsfs.readthedocs.io/en/latest/
+ .. _PyArrow: https://arrow.apache.org/docs/python/
++.. _huggingface_hub: https://huggingface.co/docs/huggingface_hub
+ 
+ Lower-level details on how Dask handles remote data is described
+ below in the Internals section
+diff --git a/pyproject.toml b/pyproject.toml
+index 1c058d0d..131aebc3 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -148,6 +148,9 @@ filterwarnings = [
+     'ignore:The current Dask DataFrame implementation is deprecated.*:DeprecationWarning',
+     "ignore:Minimal version of pyarrow will soon be increased to 14.0.1",
+     "ignore:You are using pyarrow version .* pyarrow-hotfix",
++    # dask-expr is an optional dependency; when it is not installed query
++    # planning falls back to the legacy implementation and emits this warning.
++    'ignore:\s*Dask dataframe query planning is disabled because dask-expr is not installed:FutureWarning',
+ ]
+ xfail_strict = true
+ # pytest-timeout settings
+

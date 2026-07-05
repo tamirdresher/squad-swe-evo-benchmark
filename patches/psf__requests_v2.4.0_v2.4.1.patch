@@ -1,0 +1,222 @@
+diff --git a/HISTORY.rst b/HISTORY.rst
+index 26d5c65..2e4a807 100644
+--- a/HISTORY.rst
++++ b/HISTORY.rst
+@@ -3,6 +3,15 @@
+ Release History
+ ---------------
+ 
++2.4.1 (2014-09-09)
++++++++++++++++++++
++
++- Now has a "security" package extras set, ``$ pip install requests[security]``
++- Requests will now use Certifi if it is available.
++- Capture and re-raise urllib3 ProtocolError
++- Bugfix for responses that attempt to redirect to themselves forever (wtf?).
++
++
+ 2.4.0 (2014-08-29)
+ ++++++++++++++++++
+ 
+diff --git a/requests/__init__.py b/requests/__init__.py
+index 33a2b27..7b82374 100644
+--- a/requests/__init__.py
++++ b/requests/__init__.py
+@@ -42,8 +42,8 @@ is at <http://python-requests.org>.
+ """
+ 
+ __title__ = 'requests'
+-__version__ = '2.4.0'
+-__build__ = 0x020400
++__version__ = '2.4.1'
++__build__ = 0x020401
+ __author__ = 'Kenneth Reitz'
+ __license__ = 'Apache 2.0'
+ __copyright__ = 'Copyright 2014 Kenneth Reitz'
+diff --git a/requests/adapters.py b/requests/adapters.py
+index 3c1e979..d17d9e6 100644
+--- a/requests/adapters.py
++++ b/requests/adapters.py
+@@ -23,6 +23,7 @@ from .packages.urllib3.exceptions import ConnectTimeoutError
+ from .packages.urllib3.exceptions import HTTPError as _HTTPError
+ from .packages.urllib3.exceptions import MaxRetryError
+ from .packages.urllib3.exceptions import ProxyError as _ProxyError
++from .packages.urllib3.exceptions import ProtocolError
+ from .packages.urllib3.exceptions import ReadTimeoutError
+ from .packages.urllib3.exceptions import SSLError as _SSLError
+ from .cookies import extract_cookies_to_jar
+@@ -316,8 +317,10 @@ class HTTPAdapter(BaseAdapter):
+ 
+         :param request: The :class:`PreparedRequest <PreparedRequest>` being sent.
+         :param stream: (optional) Whether to stream the request content.
+-        :param timeout: (optional) The timeout on the request.
+-        :type timeout: float or tuple (connect timeout, read timeout), eg (3.1, 20)
++        :param timeout: (optional) How long to wait for the server to send
++            data before giving up, as a float, or a (`connect timeout, read
++            timeout <user/advanced.html#timeouts>`_) tuple.
++        :type timeout: float or tuple
+         :param verify: (optional) Whether to verify SSL certificates.
+         :param cert: (optional) Any user-provided SSL certificate to be trusted.
+         :param proxies: (optional) The proxies dictionary to apply to the request.
+@@ -400,8 +403,8 @@ class HTTPAdapter(BaseAdapter):
+                     # All is well, return the connection to the pool.
+                     conn._put_conn(low_conn)
+ 
+-        except socket.error as sockerr:
+-            raise ConnectionError(sockerr, request=request)
++        except (ProtocolError, socket.error) as err:
++            raise ConnectionError(err, request=request)
+ 
+         except MaxRetryError as e:
+             if isinstance(e.reason, ConnectTimeoutError):
+diff --git a/requests/api.py b/requests/api.py
+index 01d853d..57a91d5 100644
+--- a/requests/api.py
++++ b/requests/api.py
+@@ -24,10 +24,14 @@ def request(method, url, **kwargs):
+     :param data: (optional) Dictionary, bytes, or file-like object to send in the body of the :class:`Request`.
+     :param headers: (optional) Dictionary of HTTP Headers to send with the :class:`Request`.
+     :param cookies: (optional) Dict or CookieJar object to send with the :class:`Request`.
+-    :param files: (optional) Dictionary of 'name': file-like-objects (or {'name': ('filename', fileobj)}) for multipart encoding upload.
++    :param files: (optional) Dictionary of ``'name': file-like-objects`` (or ``{'name': ('filename', fileobj)}``) for multipart encoding upload.
+     :param auth: (optional) Auth tuple to enable Basic/Digest/Custom HTTP Auth.
+-    :param timeout: (optional) Float describing the timeout of the request in seconds.
++    :param timeout: (optional) How long to wait for the server to send data
++        before giving up, as a float, or a (`connect timeout, read timeout
++        <user/advanced.html#timeouts>`_) tuple.
++    :type timeout: float or tuple
+     :param allow_redirects: (optional) Boolean. Set to True if POST/PUT/DELETE redirect following is allowed.
++    :type allow_redirects: bool
+     :param proxies: (optional) Dictionary mapping protocol to the URL of the proxy.
+     :param verify: (optional) if ``True``, the SSL cert will be verified. A CA_BUNDLE path can also be provided.
+     :param stream: (optional) if ``False``, the response content will be immediately downloaded.
+diff --git a/requests/exceptions.py b/requests/exceptions.py
+index 6dbd98a..d8f05f0 100644
+--- a/requests/exceptions.py
++++ b/requests/exceptions.py
+@@ -46,15 +46,16 @@ class SSLError(ConnectionError):
+ class Timeout(RequestException):
+     """The request timed out.
+ 
+-    Catching this error will catch both :exc:`ConnectTimeout` and
+-    :exc:`ReadTimeout` errors.
++    Catching this error will catch both
++    :exc:`~requests.exceptions.ConnectTimeout` and
++    :exc:`~requests.exceptions.ReadTimeout` errors.
+     """
+ 
+ 
+ class ConnectTimeout(ConnectionError, Timeout):
+-    """The request timed out while trying to connect to the server.
++    """The request timed out while trying to connect to the remote server.
+ 
+-    Requests that produce this error are safe to retry
++    Requests that produced this error are safe to retry.
+     """
+ 
+ 
+diff --git a/requests/sessions.py b/requests/sessions.py
+index 508b0ef..023edfb 100644
+--- a/requests/sessions.py
++++ b/requests/sessions.py
+@@ -134,8 +134,8 @@ class SessionRedirectMixin(object):
+                 url = requote_uri(url)
+ 
+             prepared_request.url = to_native_string(url)
+-            # cache the url
+-            if resp.is_permanent_redirect:
++            # Cache the url, unless it redirects to itself.
++            if resp.is_permanent_redirect and req.url != prepared_request.url:
+                 self.redirect_cache[req.url] = prepared_request.url
+ 
+             # http://tools.ietf.org/html/rfc7231#section-6.4.4
+@@ -400,13 +400,16 @@ class Session(SessionRedirectMixin):
+             :class:`Request`.
+         :param cookies: (optional) Dict or CookieJar object to send with the
+             :class:`Request`.
+-        :param files: (optional) Dictionary of 'filename': file-like-objects
++        :param files: (optional) Dictionary of ``'filename': file-like-objects``
+             for multipart encoding upload.
+         :param auth: (optional) Auth tuple or callable to enable
+             Basic/Digest/Custom HTTP Auth.
+-        :param timeout: (optional) Float describing the timeout of the
+-            request in seconds.
+-        :param allow_redirects: (optional) Boolean. Set to True by default.
++        :param timeout: (optional) How long to wait for the server to send
++            data before giving up, as a float, or a (`connect timeout, read
++            timeout <user/advanced.html#timeouts>`_) tuple.
++        :type timeout: float or tuple
++        :param allow_redirects: (optional) Set to True by default.
++        :type allow_redirects: bool
+         :param proxies: (optional) Dictionary mapping protocol to the URL of
+             the proxy.
+         :param stream: (optional) whether to immediately download the response
+diff --git a/requests/utils.py b/requests/utils.py
+index 2c6bb09..539a68a 100644
+--- a/requests/utils.py
++++ b/requests/utils.py
+@@ -555,7 +555,7 @@ def default_headers():
+         'User-Agent': default_user_agent(),
+         'Accept-Encoding': ', '.join(('gzip', 'deflate')),
+         'Accept': '*/*',
+-        'Connection': 'keep-alive'
++        'Connection': 'keep-alive',
+     })
+ 
+ 
+diff --git a/setup.py b/setup.py
+index 9540a47..813fc87 100755
+--- a/setup.py
++++ b/setup.py
+@@ -5,6 +5,8 @@ import sys
+ 
+ import requests
+ 
++from codecs import open
++
+ try:
+     from setuptools import setup
+ except ImportError:
+@@ -25,11 +27,11 @@ packages = [
+     'requests.packages.urllib3.packages.ssl_match_hostname',
+ ]
+ 
+-requires = ['certifi']
++requires = []
+ 
+-with open('README.rst') as f:
++with open('README.rst', 'r', 'utf-8') as f:
+     readme = f.read()
+-with open('HISTORY.rst') as f:
++with open('HISTORY.rst', 'r', 'utf-8') as f:
+     history = f.read()
+ 
+ setup(
+@@ -60,4 +62,7 @@ setup(
+         'Programming Language :: Python :: 3.4'
+ 
+     ),
++    extras_require={
++        'security': ['pyOpenSSL', 'ndg-httpsclient', 'pyasn1'],
++    },
+ )
+diff --git a/test_requests.py b/test_requests.py
+index 716c0dc..2ff6124 100755
+--- a/test_requests.py
++++ b/test_requests.py
+@@ -286,6 +286,14 @@ class RequestsTestCase(unittest.TestCase):
+         r = s.get(url)
+         assert r.status_code == 200
+ 
++    def test_connection_error(self):
++        """Connecting to an unknown domain should raise a ConnectionError"""
++        with pytest.raises(ConnectionError):
++            requests.get("http://fooobarbangbazbing.httpbin.org")
++
++        with pytest.raises(ConnectionError):
++            requests.get("http://httpbin.org:1")
++
+     def test_basicauth_with_netrc(self):
+         auth = ('user', 'pass')
+         wrong_auth = ('wronguser', 'wrongpass')
+

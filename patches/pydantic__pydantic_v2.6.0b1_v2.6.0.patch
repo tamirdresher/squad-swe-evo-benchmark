@@ -1,0 +1,160 @@
+diff --git a/HISTORY.md b/HISTORY.md
+index edf38e4..07ba9f4 100644
+--- a/HISTORY.md
++++ b/HISTORY.md
+@@ -1,6 +1,8 @@
+-## v2.6.0b1 (2024-01-19)
++## v2.6.0 (2024-01-23)
++
++[GitHub release](https://github.com/pydantic/pydantic/releases/tag/v2.6.0)
+ 
+-[GitHub release](https://github.com/pydantic/pydantic/releases/tag/v2.6.0b1)
++The code released in v2.6.0 is practically identical to that of v2.6.0b1.
+ 
+ ### What's Changed
+ 
+@@ -83,6 +85,7 @@
+ * Fix ordering bug of PlainValidator annotation by @Anvil in [#8567](https://github.com/pydantic/pydantic/pull/8567)
+ * Fix `exclude_none` for json serialization of `computed_field`s by @sydney-runkle in [pydantic/pydantic-core#1098](https://github.com/pydantic/pydantic-core/pull/1098)
+ * Support yyyy-MM-DD string for datetimes by @sydney-runkle in [pydantic/pydantic-core#1124](https://github.com/pydantic/pydantic-core/pull/1124)
++* Tweak ordering of definitions in generated schemas by @StrawHatDrag0n in [#8583](https://github.com/pydantic/pydantic/pull/8583)
+ 
+ 
+ ### New Contributors
+@@ -117,12 +120,18 @@
+ * @tigeryy2 made their first contribution in [#8511](https://github.com/pydantic/pydantic/pull/8511)
+ * @geospackle made their first contribution in [#8537](https://github.com/pydantic/pydantic/pull/8537)
+ * @Anvil made their first contribution in [#8567](https://github.com/pydantic/pydantic/pull/8567)
++* @hungtsetse made their first contribution in [#8546](https://github.com/pydantic/pydantic/pull/8546)
++* @StrawHatDrag0n made their first contribution in [#8583](https://github.com/pydantic/pydantic/pull/8583)
+ 
+ #### `pydantic-core`
+ * @mariuswinger made their first contribution in [pydantic/pydantic-core#1087](https://github.com/pydantic/pydantic-core/pull/1087)
+ * @adamchainz made their first contribution in [pydantic/pydantic-core#1090](https://github.com/pydantic/pydantic-core/pull/1090)
+ * @akx made their first contribution in [pydantic/pydantic-core#1123](https://github.com/pydantic/pydantic-core/pull/1123)
+ 
++## v2.6.0b1 (2024-01-19)
++
++Pre-release, see [the GitHub release](https://github.com/pydantic/pydantic/releases/tag/v2.6.0b1) for details.
++
+ ## v2.5.3 (2023-12-22)
+ 
+ [GitHub release](https://github.com/pydantic/pydantic/releases/tag/v2.5.3)
+diff --git a/pydantic/_internal/_generate_schema.py b/pydantic/_internal/_generate_schema.py
+index 410aa67..cb0c6eb 100644
+--- a/pydantic/_internal/_generate_schema.py
++++ b/pydantic/_internal/_generate_schema.py
+@@ -437,6 +437,8 @@ class GenerateSchema:
+         if collect_invalid_schemas(schema):
+             raise self.CollectedInvalid()
+         schema = validate_core_schema(schema)
++        if 'definitions' in schema:
++            schema['definitions'] = list(reversed(schema['definitions']))
+         return schema
+ 
+     def collect_definitions(self, schema: CoreSchema) -> CoreSchema:
+diff --git a/pydantic/version.py b/pydantic/version.py
+index 119ba64..a788999 100644
+--- a/pydantic/version.py
++++ b/pydantic/version.py
+@@ -3,7 +3,7 @@ from __future__ import annotations as _annotations
+ 
+ __all__ = 'VERSION', 'version_info'
+ 
+-VERSION = '2.6.0b1'
++VERSION = '2.6.0'
+ """The version of Pydantic."""
+ 
+ 
+diff --git a/tests/test_discriminated_union.py b/tests/test_discriminated_union.py
+index 251fee3..24e319d 100644
+--- a/tests/test_discriminated_union.py
++++ b/tests/test_discriminated_union.py
+@@ -2,7 +2,7 @@ import re
+ import sys
+ from enum import Enum, IntEnum
+ from types import SimpleNamespace
+-from typing import Any, Callable, Generic, Optional, Sequence, TypeVar, Union
++from typing import Any, Callable, Generic, List, Optional, Sequence, TypeVar, Union
+ 
+ import pytest
+ from dirty_equals import HasRepr, IsStr
+@@ -12,6 +12,8 @@ from typing_extensions import Annotated, Literal
+ from pydantic import BaseModel, ConfigDict, Discriminator, Field, TypeAdapter, ValidationError, field_validator
+ from pydantic._internal._discriminated_union import apply_discriminator
+ from pydantic.errors import PydanticUserError
++from pydantic.fields import FieldInfo
++from pydantic.json_schema import GenerateJsonSchema
+ from pydantic.types import Tag
+ 
+ 
+@@ -1696,3 +1698,68 @@ def test_callable_discriminated_union_with_missing_tag() -> None:
+             ]
+     except PydanticUserError as exc_info:
+         assert exc_info.code == 'callable-discriminator-no-tag'
++
++
++def test_presence_of_discriminator_when_generating_type_adaptor_json_schema_definitions() -> None:
++    class ItemType(str, Enum):
++        ITEM1 = 'item1'
++        ITEM2 = 'item2'
++
++    class CreateItem1(BaseModel):
++        item_type: Annotated[Literal[ItemType.ITEM1], Field(alias='type')]
++        id: int
++
++    class CreateItem2(BaseModel):
++        item_type: Annotated[Literal[ItemType.ITEM2], Field(alias='type')]
++        id: int
++
++    class CreateObjectDto(BaseModel):
++        id: int
++        items: List[
++            Annotated[
++                Union[
++                    CreateItem1,
++                    CreateItem2,
++                ],
++                Field(discriminator='item_type'),
++            ]
++        ]
++
++    adaptor = TypeAdapter(
++        Annotated[CreateObjectDto, FieldInfo(examples=[{'id': 1, 'items': [{'id': 3, 'type': 'ITEM1'}]}])]
++    )
++
++    schema_map, definitions = GenerateJsonSchema().generate_definitions([(adaptor, 'validation', adaptor.core_schema)])
++    assert definitions == {
++        'CreateItem1': {
++            'properties': {'id': {'title': 'Id', 'type': 'integer'}, 'type': {'const': 'item1', 'title': 'Type'}},
++            'required': ['type', 'id'],
++            'title': 'CreateItem1',
++            'type': 'object',
++        },
++        'CreateItem2': {
++            'properties': {'id': {'title': 'Id', 'type': 'integer'}, 'type': {'const': 'item2', 'title': 'Type'}},
++            'required': ['type', 'id'],
++            'title': 'CreateItem2',
++            'type': 'object',
++        },
++        'CreateObjectDto': {
++            'properties': {
++                'id': {'title': 'Id', 'type': 'integer'},
++                'items': {
++                    'items': {
++                        'discriminator': {
++                            'mapping': {'item1': '#/$defs/CreateItem1', 'item2': '#/$defs/CreateItem2'},
++                            'propertyName': 'type',
++                        },
++                        'oneOf': [{'$ref': '#/$defs/CreateItem1'}, {'$ref': '#/$defs/CreateItem2'}],
++                    },
++                    'title': 'Items',
++                    'type': 'array',
++                },
++            },
++            'required': ['id', 'items'],
++            'title': 'CreateObjectDto',
++            'type': 'object',
++        },
++    }
+
