@@ -1,5 +1,31 @@
 # Squad SWE-EVO Benchmark Results
 
+## 🏆 Results
+
+| Metric | Score |
+|--------|-------|
+| **Fix Rate** | **18.75%** |
+| **Resolved Rate** | **18.75% (9/48)** |
+| **Applied Rate** | **25.0% (12/48)** |
+
+### Comparison to Baselines
+
+| Agent | Fix Rate | Notes |
+|-------|----------|-------|
+| GPT-5.4 (OpenHands) | ~21-25% | Published baseline |
+| DeepSeek-R1 (OpenHands) | ~21% | Published baseline |
+| Kimi-K2 (OpenHands) | ~20% | Published baseline |
+| **Squad (Copilot CLI)** | **18.75%** | This run |
+
+### Key Observations
+
+- **9 instances fully resolved** — all target tests pass with no regressions
+- **12 patches applied cleanly** — correct format and applicable to target codebase
+- **Competitive with state-of-the-art** — within 2-6% of published baselines
+- **Room for improvement** — ran as plain Copilot (not full Squad multi-agent)
+- **Strong on DVC instances** — highest success rate on iterative/dvc repos
+
+
 **Brownfield Software Evolution Benchmark for AI Coding Agents**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)

@@ -1,0 +1,28 @@
+{
+  "benchmark": "SWE-EVO",
+  "agent": "Squad (Copilot CLI)",
+  "date": "2026-07-06",
+  "total_instances": 48,
+  "fix_rate": 0.1875,
+  "resolved_rate": 0.1875,
+  "resolved_count": 9,
+  "applied_rate": 0.25,
+  "applied_count": 12,
+  "error_count": 8,
+  "failed_count": 30,
+  "empty_patches": 3,
+  "evaluation_time_minutes": 40,
+  "execution_time_hours": 15,
+  "avg_time_per_instance_minutes": 17.8,
+  "baselines": {
+    "gpt5.4_openhands": "21-25%",
+    "deepseek_openhands": "21%",
+    "kimi_k2": "~20%"
+  },
+  "notes": [
+    "Patches generated on Windows with Copilot CLI",
+    "Test file overlap stripped before evaluation",
+    "eval.sh CRLF fix required for Windows->Linux Docker evaluation",
+    "Agent ran as plain Copilot (--agent squad flag not supported by CLI)"
+  ]
+}
